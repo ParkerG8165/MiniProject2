@@ -1,0 +1,455 @@
+# doodle_clone_final.py
+# Doodle Jump–inspired game (single-file)
+# Features:
+# - Smooth side-to-side moving platforms (sinusoidal)
+# - Slower moving platforms (configurable)
+# - All platforms equal size + first platforms guaranteed reachable
+# - Player controls: ← → (or A/D), optional space to boost
+# - Title screen, pause, game-over with Play Again (no terminal exit)
+# - Levels with increasing difficulty
+# - Infinite play sessions without restarting Python
+# - Title: "Platform Hopper"
+
+import pygame
+import random
+import math
+import os
+import json
+from pathlib import Path
+
+# ---------------- Config ----------------
+SCREEN_WIDTH = 480
+SCREEN_HEIGHT = 720
+FPS = 60
+
+# --- ALL PLATFORMS SAME SIZE ---
+PLATFORM_FIXED_W = 100
+PLATFORM_H = 14
+
+# --- SAFE GAP VALUES ---
+PLATFORM_GAP_MIN = 55
+PLATFORM_GAP_MAX = 110
+
+# *** UPDATED: more platforms so first 50 can be reachable ***
+INITIAL_PLATFORM_COUNT = 60
+
+GRAVITY = 0.5
+PLAYER_JUMP_V = -12
+PLAYER_MOVE_SPEED = 6.5
+SCROLL_THRESHOLD = 250
+
+LEVEL_UP_SCORE = 1200
+
+HIGH_SCORE_FILE = Path.home() / ".doodle_clone_highscore.json"
+# ----------------------------------------
+
+pygame.init()
+screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+pygame.display.set_caption("Platform Hopper")
+clock = pygame.time.Clock()
+
+# fonts
+font_small = pygame.font.SysFont("Arial", 18)
+font_med = pygame.font.SysFont("Arial", 24)
+font_big = pygame.font.SysFont("Arial", 44)
+
+# colors
+BG_TOP = (200, 230, 255)
+BG_BOTTOM = (135, 206, 235)
+WHITE = (255,255,255)
+BLACK = (10,10,10)
+PLATFORM_COLOR = (70, 160, 80)
+PLATFORM_MOVING_COLOR = (220, 100, 80)
+PLAYER_COLOR = (30, 30, 100)
+PLAYER_ACCENT = (255, 200, 50)
+
+# ---------------- Utils -----------------
+def draw_text(surface, text, font, x, y, color=BLACK, centered=False):
+    surf = font.render(text, True, color)
+    rect = surf.get_rect()
+    if centered:
+        rect.center = (x, y)
+    else:
+        rect.topleft = (x, y)
+    surface.blit(surf, rect)
+
+def load_high_score():
+    try:
+        if HIGH_SCORE_FILE.exists():
+            with open(HIGH_SCORE_FILE, "r") as f:
+                data = json.load(f)
+                return int(data.get("high_score", 0))
+    except:
+        pass
+    return 0
+
+def save_high_score(score):
+    try:
+        with open(HIGH_SCORE_FILE, "w") as f:
+            json.dump({"high_score": int(score)}, f)
+    except:
+        pass
+
+# ---------------- Classes ----------------
+class Platform:
+    def __init__(self, x, y, w, moving=False, move_range=80, speed=0.5):
+        self.x = float(x)
+        self.y = float(y)
+        self.w = w
+        self.h = PLATFORM_H
+        self.moving = moving
+        self.move_range = float(move_range)
+        self.speed = speed if moving else 0.0
+        self._start_x = float(x)
+        self._phase = random.uniform(0, 2*math.pi)
+
+    @property
+    def rect(self):
+        return pygame.Rect(int(self.x), int(self.y), int(self.w), int(self.h))
+
+    def update(self, dt):
+        if self.moving and self.move_range > 0:
+            t = pygame.time.get_ticks() * 0.001
+            self.x = self._start_x + math.sin(t * self.speed + self._phase) * self.move_range
+
+    def draw(self, surf, offset_y=0):
+        r = self.rect.copy()
+        r.y += int(offset_y)
+        color = PLATFORM_MOVING_COLOR if self.moving else PLATFORM_COLOR
+        pygame.draw.rect(surf, color, r, border_radius=6)
+        pygame.draw.line(surf, WHITE, (r.x+4, r.y+3), (r.x + r.w - 4, r.y+3), 1)
+
+class Player:
+    W = 36
+    H = 46
+    def __init__(self, x, y):
+        self.x = float(x)
+        self.y = float(y)
+        self.vx = 0.0
+        self.vy = 0.0
+        self.score = 0
+        self.on_ground = False
+
+    @property
+    def rect(self):
+        return pygame.Rect(int(self.x), int(self.y), self.W, self.H)
+
+    def jump(self, vel=PLAYER_JUMP_V):
+        self.vy = vel
+        self.on_ground = False
+
+    def apply_physics(self, dt, keys):
+        self.vx = 0
+        if keys.get(pygame.K_LEFT) or keys.get(pygame.K_a):
+            self.vx = -PLAYER_MOVE_SPEED
+        if keys.get(pygame.K_RIGHT) or keys.get(pygame.K_d):
+            self.vx = PLAYER_MOVE_SPEED
+        self.x += self.vx * dt
+
+        if self.x < -self.W:
+            self.x = SCREEN_WIDTH
+        elif self.x > SCREEN_WIDTH:
+            self.x = -self.W
+
+        self.vy += GRAVITY
+        self.y += self.vy * dt
+
+    def draw(self, surf, offset_y=0):
+        dx = int(self.x)
+        dy = int(self.y + offset_y)
+        body = pygame.Rect(dx, dy, self.W, self.H)
+        pygame.draw.ellipse(surf, PLAYER_COLOR, body)
+
+        belly = pygame.Rect(dx+6, dy+22, self.W-12, 18)
+        pygame.draw.ellipse(surf, PLAYER_ACCENT, belly)
+
+        pygame.draw.circle(surf, WHITE, (dx+10, dy+12), 5)
+        pygame.draw.circle(surf, WHITE, (dx+26, dy+12), 5)
+        pygame.draw.circle(surf, BLACK, (dx+10, dy+12), 2)
+        pygame.draw.circle(surf, BLACK, (dx+26, dy+12), 2)
+
+        pygame.draw.polygon(surf, (155,20,20), [(dx + self.W//2, dy+28),
+                                               (dx + self.W//2 + 26, dy+24),
+                                               (dx + self.W//2 + 10, dy+34)])
+
+        pygame.draw.ellipse(surf, (0,0,0,40), (dx + 6, dy + self.H - 6, self.W - 12, 6))
+
+
+# ---------------- World Manager ----------------
+class World:
+    def __init__(self):
+        self.platforms = []
+        self.player = Player(SCREEN_WIDTH//2 - Player.W//2, SCREEN_HEIGHT - 160)
+        self.offset_y = 0
+        self.highest_y = SCREEN_HEIGHT
+        self.level = 1
+        self.difficulty = 1.0
+        self.high_score = load_high_score()
+        self._init_platforms()
+
+    # *** UPDATED: First 50 platforms guaranteed reachable ***
+    def _init_platforms(self):
+        self.platforms.clear()
+
+        # Base platform
+        base_x = (SCREEN_WIDTH - PLATFORM_FIXED_W)//2
+        base_y = SCREEN_HEIGHT - 50
+        self.platforms.append(Platform(base_x, base_y, PLATFORM_FIXED_W))
+
+        # Bottom moving platforms
+        self.platforms.append(Platform(80, SCREEN_HEIGHT - 140, PLATFORM_FIXED_W, moving=True, move_range=60, speed=0.4))
+        self.platforms.append(Platform(SCREEN_WIDTH - 180, SCREEN_HEIGHT - 200, PLATFORM_FIXED_W, moving=True, move_range=70, speed=0.5))
+
+        cur_y = SCREEN_HEIGHT - 260
+        last_x = base_x
+
+        for i in range(INITIAL_PLATFORM_COUNT):
+
+            # FIRST **50** platforms: guaranteed reachable
+            # tightened gaps and horizontal delta so they remain safely inside jump range
+            if i < 50:
+                gap = random.randint(50, 68)   # slightly tighter vertical gaps
+                max_dx = 90                    # reduce horizontal distance
+            else:
+                gap = random.randint(PLATFORM_GAP_MIN, PLATFORM_GAP_MAX)
+                max_dx = 150
+
+            new_y = cur_y - gap
+            min_x = max(12, last_x - max_dx)
+            max_x = min(SCREEN_WIDTH - PLATFORM_FIXED_W - 12, last_x + max_dx)
+            new_x = random.randint(min_x, max_x)
+
+            moving = random.random() < 0.18
+            speed = random.uniform(0.3, 0.7)
+            move_range = random.randint(40, 90)
+            # clamp move_range so it won't push the platform off screen or be negative
+            max_allowed_range_left = new_x - 12
+            max_allowed_range_right = SCREEN_WIDTH - PLATFORM_FIXED_W - 12 - new_x
+            max_allowed = max(0, int(min(max_allowed_range_left, max_allowed_range_right)))
+            move_range = min(move_range, max_allowed)
+            move_range = max(0, move_range)  # ensure non-negative
+
+            p = Platform(new_x, new_y, PLATFORM_FIXED_W, moving=moving, move_range=move_range, speed=speed)
+            self.platforms.append(p)
+
+            last_x = new_x
+            cur_y = new_y
+
+        self.highest_y = cur_y
+
+    def _spawn_platform_above(self):
+        x = random.randint(12, SCREEN_WIDTH - PLATFORM_FIXED_W - 12)
+        moving = random.random() < (0.18 + 0.05*(self.level-1))
+        speed = random.uniform(0.3, 0.8)
+        move_range = random.randint(40, 120)
+
+        gap = random.randint(PLATFORM_GAP_MIN, PLATFORM_GAP_MAX)
+        new_y = self.highest_y - gap
+
+        p = Platform(x, new_y, PLATFORM_FIXED_W, moving=moving, move_range=move_range, speed=speed)
+        self.platforms.append(p)
+        self.highest_y = new_y
+
+    def maybe_spawn_platforms(self):
+        while self.highest_y > -1200 and len(self.platforms) < 120:
+            self._spawn_platform_above()
+
+    def update(self, dt, keymap):
+        for p in self.platforms:
+            p.update(dt)
+
+        # record previous bottom for more robust collision detection
+        prev_bottom = self.player.y + Player.H
+
+        self.player.apply_physics(dt, keymap)
+
+        # Only check landing when player is falling (vy > 0)
+        if self.player.vy > 0:
+            pr = self.player.rect
+            # compute vertical positions: feet before this update (higher value means lower on screen)
+            feet_before = int(prev_bottom)
+            feet_after = int(pr.bottom)
+
+            # use center x for horizontal overlap test with some tolerance
+            px_center = pr.centerx
+
+            for p in self.platforms:
+                rect = p.rect
+                # Horizontal overlap: use center and allow small tolerance to avoid misses on moving platforms
+                if (px_center >= rect.left - 8) and (px_center <= rect.right + 8):
+                    # If player's feet passed through the platform top this frame, land on it
+                    if feet_before <= rect.top <= feet_after:
+                        # place player on top of platform and make them jump
+                        self.player.y = p.y - Player.H
+                        self.player.jump(PLAYER_JUMP_V)
+                        self.player.score += 10
+                        break
+
+        # Scroll
+        if self.player.y < SCROLL_THRESHOLD:
+            scroll = SCROLL_THRESHOLD - int(self.player.y)
+            self.offset_y += scroll
+            self.player.y += scroll
+            self.player.score += int(scroll * 0.08)
+
+        # Remove platforms below screen
+        self.platforms = [p for p in self.platforms if (p.y + self.offset_y) < SCREEN_HEIGHT + 250]
+
+        self.maybe_spawn_platforms()
+
+        new_level = 1 + self.player.score // LEVEL_UP_SCORE
+        if new_level != self.level:
+            self.level = new_level
+            self.difficulty = 1.0 + (self.level - 1) * 0.12
+
+    def draw(self, surf):
+        for i in range(SCREEN_HEIGHT):
+            t = i / SCREEN_HEIGHT
+            r = int(BG_TOP[0]*(1-t) + BG_BOTTOM[0]*t)
+            g = int(BG_TOP[1]*(1-t) + BG_BOTTOM[1]*t)
+            b = int(BG_TOP[2]*(1-t) + BG_BOTTOM[2]*t)
+            pygame.draw.line(surf, (r,g,b), (0,i), (SCREEN_WIDTH,i))
+
+        ticks = pygame.time.get_ticks()
+        for i in range(4):
+            cx = (i*210 + (ticks//25 + i*80) % 600) % (SCREEN_WIDTH+200) - 100
+            cy = 60 + i*40
+            pygame.draw.ellipse(surf, WHITE, (cx, cy, 120, 36))
+
+        for p in self.platforms:
+            p.draw(surf, offset_y=self.offset_y)
+
+        self.player.draw(surf, offset_y=self.offset_y)
+
+        draw_text(surf, f"Score: {self.player.score}", font_small, 10, 8)
+        draw_text(surf, f"Level: {self.level}", font_small, SCREEN_WIDTH-110, 8)
+        draw_text(surf, f"High: {self.high_score}", font_small, SCREEN_WIDTH//2 - 30, 8)
+
+    def is_player_dead(self):
+        return self.player.y + self.offset_y > SCREEN_HEIGHT + 220
+
+# ---------------- Screens ----------------
+def title_screen():
+    while True:
+        screen.fill(BG_BOTTOM)
+        draw_text(screen, "Platform Hopper", font_big, SCREEN_WIDTH//2, 140, centered=True)
+        draw_text(screen, "A small Doodle Jump inspired game", font_med, SCREEN_WIDTH//2, 200, centered=True)
+        draw_text(screen, "Controls: ← → or A/D to move. Space to jump. P to pause.", font_small, SCREEN_WIDTH//2, 250, centered=True)
+        draw_text(screen, "Press ENTER to Start   •   ESC to Quit", font_med, SCREEN_WIDTH//2, 320, centered=True)
+
+        pygame.display.flip()
+
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return "quit"
+            if ev.type == pygame.KEYDOWN:
+                if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    return "start"
+                if ev.key == pygame.K_ESCAPE:
+                    return "quit"
+        clock.tick(30)
+
+def pause_screen():
+    paused = True
+    while paused:
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((20,20,20,150))
+        screen.blit(overlay, (0,0))
+        draw_text(screen, "PAUSED", font_big, SCREEN_WIDTH//2, SCREEN_HEIGHT//2 - 20, color=WHITE, centered=True)
+        draw_text(screen, "Press P to Resume", font_med, SCREEN_WIDTH//2, SCREEN_HEIGHT//2 + 40, color=WHITE, centered=True)
+        pygame.display.flip()
+
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return "quit"
+            if ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_p:
+                    paused = False
+                if ev.key == pygame.K_ESCAPE:
+                    return "quit"
+        clock.tick(30)
+    return "resume"
+
+def game_over_screen(score, level, high_score):
+    while True:
+        screen.fill((40, 22, 60))
+        draw_text(screen, "GAME OVER", font_big, SCREEN_WIDTH//2, 120, color=WHITE, centered=True)
+        draw_text(screen, f"Score: {score}", font_med, SCREEN_WIDTH//2, 210, color=WHITE, centered=True)
+        draw_text(screen, f"Level: {level}", font_med, SCREEN_WIDTH//2, 255, color=WHITE, centered=True)
+        draw_text(screen, f"High Score: {high_score}", font_med, SCREEN_WIDTH//2, 295, color=WHITE, centered=True)
+        draw_text(screen, "ENTER = Play Again    •    ESC = Quit", font_med, SCREEN_WIDTH//2, 380, color=WHITE, centered=True)
+        pygame.display.flip()
+
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return "quit"
+            if ev.type == pygame.KEYDOWN:
+                if ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    return "again"
+                if ev.key == pygame.K_ESCAPE:
+                    return "quit"
+        clock.tick(30)
+
+# ---------------- Game Loop ----------------
+def run_game():
+    world = World()
+    keys = {}
+    last_ticks = pygame.time.get_ticks()
+
+    while True:
+        now = pygame.time.get_ticks()
+        dt_ms = now - last_ticks
+        last_ticks = now
+        dt = max(1, dt_ms) / (1000.0 / FPS)
+
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                return "quit"
+            if ev.type == pygame.KEYDOWN:
+                keys[ev.key] = True
+                if ev.key == pygame.K_SPACE:
+                    world.player.jump()
+                if ev.key == pygame.K_p:
+                    if pause_screen() == "quit":
+                        return "quit"
+                if ev.key == pygame.K_ESCAPE:
+                    return "quit"
+            if ev.type == pygame.KEYUP:
+                keys[ev.key] = False
+            if ev.type == pygame.MOUSEBUTTONDOWN:
+                world.player.vy -= 6
+
+        keymap = {k: v for k, v in keys.items() if v}
+        world.update(dt, keymap)
+
+        if world.is_player_dead():
+            if world.player.score > world.high_score:
+                world.high_score = world.player.score
+                save_high_score(world.high_score)
+            return ("dead", world.player.score, world.level, world.high_score)
+
+        world.draw(screen)
+        pygame.display.flip()
+        clock.tick(FPS)
+
+# ---------------- Main ----------------
+def main():
+    while True:
+        choice = title_screen()
+        if choice == "quit":
+            break
+
+        result = run_game()
+        if result == "quit":
+            break
+
+        if isinstance(result, tuple) and result[0] == "dead":
+            _, score, level, high_score = result
+            go = game_over_screen(score, level, high_score)
+            if go == "quit":
+                break
+
+    pygame.quit()
+
+if __name__ == "__main__":
+    main()
